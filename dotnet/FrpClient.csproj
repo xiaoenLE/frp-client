@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <AssemblyName>FrpClient</AssemblyName>
+    <RootNamespace>FrpClient</RootNamespace>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <LangVersion>latest</LangVersion>
+    <DebugType>none</DebugType>
+    <Deterministic>true</Deterministic>
+    <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+    <GenerateSupportedRuntime>false</GenerateSupportedRuntime>
+    <AssemblyTitle>FRP 客户端</AssemblyTitle>
+    <Product>FRP 内网穿透客户端</Product>
+    <Description>FRP 内网穿透客户端 - 图形化配置 frpc</Description>
+    <Copyright>Copyright © 2026</Copyright>
+    <Company>xiaoen</Company>
+    <Version>2.2.2</Version>
+    <AssemblyVersion>2.2.2.0</AssemblyVersion>
+    <FileVersion>2.2.2.0</FileVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 下载 frpc.exe 后解压压缩包需要 -->
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
+  </ItemGroup>
+
+  <!-- 精简版（-p:Lite=true）：不内嵌 frpc.exe，体积约 60KB，需要和 frpc.exe 一起放到同目录。
+       这样程序不会"释放可执行文件"，杀软误报率大幅下降。 -->
+  <PropertyGroup Condition="'$(Lite)' == 'true'">
+    <AssemblyName>FrpClient-lite</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(Lite)' != 'true'">
+    <!-- 完整版：把 frpc.exe（gzip 压缩）嵌进 exe，对方拿到单个文件就能用 -->
+    <EmbeddedResource Include="frpc.exe.gz">
+      <LogicalName>frpc.exe.gz</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,30 @@
+# ---- 编译产物 ----
+dotnet/out/
+dotnet/out-lite/
+dotnet/obj/
+dotnet/bin/
+dotnet/build/
+dotnet/build-lite/
+
+# ---- 打包出来的 exe / 分发包 ----
+FrpClient.exe
+FrpClient-lite.exe
+FrpClient-v*.exe
+FrpClient-lite-v*.exe
+*.zip
+
+# ---- 本机运行状态 ----
+frp_client_ui.ini
+frp_client_ui.json
+frpc.toml
+
+# ---- 系统 ----
+Thumbs.db
+desktop.ini
+.vs/
+
+# ---- 工作区记忆（AI 内部记录，不入库）----
+.workbuddy/
+
+# ---- 与本项目无关的私人脚本 ----
+fim.py
