@@ -18,9 +18,9 @@
     <Description>FRP 内网穿透客户端 - 图形化配置 frpc</Description>
     <Copyright>Copyright © 2026</Copyright>
     <Company>xiaoen</Company>
-    <Version>2.2.2</Version>
-    <AssemblyVersion>2.2.2.0</AssemblyVersion>
-    <FileVersion>2.2.2.0</FileVersion>
+    <Version>2.2.3</Version>
+    <AssemblyVersion>2.2.3.0</AssemblyVersion>
+    <FileVersion>2.2.3.0</FileVersion>
   </PropertyGroup>
 
   <ItemGroup>

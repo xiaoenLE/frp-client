@@ -12,7 +12,7 @@ namespace FrpClient
     public static class AppInfo
     {
         public const string Name = "FRP 客户端";
-        public const string Version = "2.2.2";
+        public const string Version = "2.2.3";
 
         public const string CfgName = "frpc.toml";
         public const string UiName = "frp_client_ui.ini";

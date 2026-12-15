@@ -54,7 +54,7 @@ namespace FrpClient
         // ---------- 控件 ----------
         Panel _card;
         TextBox txtAddr, txtPort, txtToken, txtWebPort, txtWebUser, txtWebPass;
-        CheckBox chkShow, chkWeb, chkAuto, chkScroll, chkAutoStart, chkStartTray;
+        CheckBox chkWeb, chkAuto, chkScroll, chkAutoStart, chkStartTray;
         Label lblStatus, lblLamp, lblHint, lblCardTitle, lblHintCard;
         Label lAddr, lPort, lToken, lWebPort, lWebUser, lWebPass;
         Button btnStart, btnStop;
@@ -168,11 +168,12 @@ namespace FrpClient
 
         TextBox FlatTxt(bool password = false)
         {
+            if (password)
+                return new SecretBox { Font = UiFont, BorderStyle = BorderStyle.FixedSingle };
             return new TextBox
             {
                 Font = UiFont,
-                BorderStyle = BorderStyle.FixedSingle,
-                UseSystemPasswordChar = password
+                BorderStyle = BorderStyle.FixedSingle
             };
         }
 
@@ -426,21 +427,13 @@ namespace FrpClient
             lWebUser = FieldLabel("用户");
             lWebPass = FieldLabel("密码");
 
-            chkShow = FlatChk("显示口令", false, (s, e) =>
-            {
-                var hide = !chkShow.Checked;
-                txtToken.UseSystemPasswordChar = hide;
-                txtWebPass.UseSystemPasswordChar = hide;
-            });
             chkWeb = FlatChk("启用本地管理面板", true, (s, e) => UpdateWebEnabled());
-            chkShow.AutoSize = false;
-            chkShow.TextAlign = ContentAlignment.MiddleLeft;
             chkWeb.AutoSize = false;
             chkWeb.TextAlign = ContentAlignment.MiddleLeft;
 
             lblHintCard = new Label
             {
-                Text = "• 地址 / 端口 / token 需与服务端 frps 一致\r\n• 远程端口要在服务端 allowPorts 范围内",
+                Text = "• 地址 / 端口 / token 需与服务端 frps 一致\r\n• 远程端口要在服务端 allowPorts 范围内\r\n• token 和面板密码只能输入，不显示也不能复制",
                 AutoSize = false,
                 Font = UiFontSm,
                 ForeColor = SubColor
@@ -453,7 +446,6 @@ namespace FrpClient
             _card.Controls.Add(txtPort);
             _card.Controls.Add(lToken);
             _card.Controls.Add(txtToken);
-            _card.Controls.Add(chkShow);
             _card.Controls.Add(chkWeb);
             _card.Controls.Add(lWebPort);
             _card.Controls.Add(txtWebPort);
@@ -462,6 +454,9 @@ namespace FrpClient
             _card.Controls.Add(lWebPass);
             _card.Controls.Add(txtWebPass);
             _card.Controls.Add(lblHintCard);
+
+            // 改服务器配置（地址）时，右侧「公网访问地址」列和底部访问提示实时跟着变
+            txtAddr.TextChanged += (s, e) => { if (lv != null) RefreshList(); };
 
             _card.Resize += (s, e) => LayoutCard();
             LayoutCard();
@@ -488,7 +483,6 @@ namespace FrpClient
             txtToken.SetBounds(x + wPort + S(10), y, w - wPort - S(10), S(24));
             y += S(30);
 
-            chkShow.SetBounds(x, y, w, S(22)); y += S(26);
             chkWeb.SetBounds(x, y, w, S(22)); y += S(30);
 
             int gap = S(10);
@@ -505,7 +499,7 @@ namespace FrpClient
             txtWebUser.SetBounds(x2, y, w2, S(24));
             txtWebPass.SetBounds(x3, y, w3, S(24));
 
-            lblHintCard.SetBounds(x, y + S(24) + S(12), w, S(38));
+            lblHintCard.SetBounds(x, y + S(24) + S(12), w, S(56));
             UpdateWebEnabled();
         }
 
@@ -690,7 +684,8 @@ namespace FrpClient
         {
             lv.BeginUpdate();
             lv.Items.Clear();
-            var addr = string.IsNullOrEmpty(txtAddr.Text.Trim()) ? "服务器地址" : txtAddr.Text.Trim();
+            var addr = CleanHost(txtAddr.Text);
+            if (addr.Length == 0) addr = "服务器地址";
             foreach (var p in _proxies)
             {
                 var it = new ListViewItem(string.IsNullOrEmpty(p.Name) ? "(未命名)" : p.Name);
@@ -792,7 +787,7 @@ namespace FrpClient
         {
             int i = SelectedIndex();
             if (i < 0) { MessageBox.Show("请先在列表里选中一条映射", "提示"); return; }
-            var addr = txtAddr.Text.Trim() + ":" + _proxies[i].RemotePort;
+            var addr = CleanHost(txtAddr.Text) + ":" + _proxies[i].RemotePort;
             try { Clipboard.SetText(addr); }
             catch (Exception ex)
             {
@@ -1162,6 +1157,33 @@ namespace FrpClient
             var t = AppInfo.Name + " · " + status;
             if (t.Length > 63) t = t.Substring(0, 63);
             try { _tray.Text = t; } catch { }
+        }
+    }
+
+    /// <summary>
+    /// 口令 / 密码输入框：始终显示为圆点，只能输入（含粘贴、退格），不能查看、不能复制或剪切，
+    /// 右键菜单也不提供复制入口。
+    /// </summary>
+    public sealed class SecretBox : TextBox
+    {
+        const int WM_CUT = 0x0300;
+        const int WM_COPY = 0x0301;
+
+        public SecretBox()
+        {
+            UseSystemPasswordChar = true;
+            ContextMenuStrip = new ContextMenuStrip();
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            // 屏蔽 WM_COPY / WM_CUT：Ctrl+C、Ctrl+X、右键复制都会走这两条消息
+            if (m.Msg == WM_COPY || m.Msg == WM_CUT)
+            {
+                m.Result = IntPtr.Zero;
+                return;
+            }
+            base.WndProc(ref m);
         }
     }
 
