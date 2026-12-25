@@ -1,14 +1,14 @@
-# FRP 客户端 · 原生 Rust 版 v3.1.1
+# FRP 客户端 · 原生 Rust 版 v3.2.0
 
 用 Rust 从头重写的 FRP 内网穿透客户端：**单文件、无 .NET、无 frpc.exe、无 Go 运行时**。
 GUI 用纯 Win32 API 手写，frp 协议（TLS / WebSocket / WSS + yamux + 控制流加密 + tcp/udp/http/https 映射）内嵌在同一个进程里。
-已与 **frps v0.71 / v0.72** 实测互通（v3.0.0 起适配 0.72 服务端，v3.1.1 增加 http/https 映射与 websocket/wss 传输）。
+已与 **frps v0.71 / v0.72** 实测互通（v3.0.0 起适配 0.72 服务端，v3.1.0 增加 http/https 映射与 websocket/wss 传输，v3.2.0 起首次运行预置现场默认配置）。
 
 ## 体积 / 内存对比（本机实测）
 
 | | 旧版 C# + frpc.exe | 原生 Rust 版 |
 | --- | --- | --- |
-| 交付物 | `FrpClient.exe` 6.2 MB + `frpc.exe` 16 MB | `FrpClient-Rust-v3.1.1.exe` **约 0.86 MB** |
+| 交付物 | `FrpClient.exe` 6.2 MB + `frpc.exe` 16 MB | `FrpClient-Rust-v3.2.0.exe` **约 0.86 MB** |
 | 进程数 / 线程数 | 2 个进程 | **1 个进程 / 4 个线程** |
 | 私有内存 | 30.2 MB + 21.1 MB ≈ **51.3 MB** | **约 4.8 MB** |
 | 工作集（含共享 DLL） | 42 MB + 16 MB ≈ **58 MB** | **约 21 MB** |
@@ -29,6 +29,10 @@ GUI 用纯 Win32 API 手写，frp 协议（TLS / WebSocket / WSS + yamux + 控�
 - 记住窗口位置大小（`frp_client_ui.ini`），按 DPI 缩放，小屏自动收进工作区。
 - 配置文件与旧版完全兼容（`frpc.toml` 同样是 frp 官方 TOML 子集，旧版 C# 客户端 / 官方 frpc 也能继续读）。
 - 配置目录规则与旧版一致：已有 `frpc.toml` 的目录 → `C:\tools_frp` → 程序目录 → `%LOCALAPPDATA%\FrpClient`；设置环境变量 `FRP_CONFIG_DIR` 可强制指定（便携 / 测试）。
+- **首次运行（找不到 `frpc.toml`）时的内置默认配置**（v3.2.0 起）：服务器 `124.221.183.24:7000`，token 留空自行填写；
+  映射为 `HMI1 192.168.1.100:12345→10100`、`PLC1 192.168.1.10:11740→10101`、
+  `PLC2 192.168.1.210:11740→10102`、`PLC0 192.168.1.10:11740→10103`（均为 tcp）。
+  已有配置文件时完全以文件为准，不会覆盖；改完点「保存配置」即写入 `frpc.toml`。
 
 ## 协议实现（不依赖 frpc.exe）
 
@@ -77,7 +81,7 @@ cd rust
 build.bat
 ```
 
-或手动：`cargo build --release`，产物在 `target\release\FrpClient.exe`（`build.bat` 会按 `Cargo.toml` 版本号另存为 `out\FrpClient-Rust-v3.1.1.exe` 并复制到上一级目录，同时更新无版本号副本 `FrpClient-Rust.exe`）。
+或手动：`cargo build --release`，产物在 `target\release\FrpClient.exe`（`build.bat` 会按 `Cargo.toml` 版本号另存为 `out\FrpClient-Rust-v3.2.0.exe` 并复制到上一级目录，同时更新无版本号副本 `FrpClient-Rust.exe`）。
 
 工具链说明：
 

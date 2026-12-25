@@ -1,6 +1,6 @@
 [package]
 name = "frp-client-rust"
-version = "3.1.1"
+version = "3.2.0"
 edition = "2021"
 description = "FRP 内网穿透客户端（全原生 Rust 实现，不依赖 frpc.exe）"
 

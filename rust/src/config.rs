@@ -7,7 +7,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub const APP_NAME: &str = "FRP 客户端";
-pub const APP_VERSION: &str = "3.1.1";
+pub const APP_VERSION: &str = "3.2.0";
 pub const CFG_NAME: &str = "frpc.toml";
 pub const UI_NAME: &str = "frp_client_ui.ini";
 
@@ -258,17 +258,41 @@ impl Default for FrpConfig {
 }
 
 impl FrpConfig {
-    /// 内置默认配置：发给别人用时开箱即用（不含真实地址 / token）。
+    /// 内置默认配置：发给出差/现场同事时开箱即用（服务器地址按现场预置，token 留空自行填写）。
+    /// 顺序与界面截图一致：HMI1 / PLC1 / PLC2 / PLC0。
     pub fn create_default() -> FrpConfig {
         let mut c = FrpConfig::default();
-        c.proxies.push(ProxyItem {
-            name: "example".to_string(),
-            ptype: "tcp".to_string(),
-            local_ip: "127.0.0.1".to_string(),
-            local_port: 3000,
-            remote_port: 8000,
-            ..Default::default()
-        });
+        c.server_addr = "124.221.183.24".to_string();
+        c.proxies = vec![
+            ProxyItem {
+                name: "HMI1".to_string(),
+                local_ip: "192.168.1.100".to_string(),
+                local_port: 12345,
+                remote_port: 10100,
+                ..Default::default()
+            },
+            ProxyItem {
+                name: "PLC1".to_string(),
+                local_ip: "192.168.1.10".to_string(),
+                local_port: 11740,
+                remote_port: 10101,
+                ..Default::default()
+            },
+            ProxyItem {
+                name: "PLC2".to_string(),
+                local_ip: "192.168.1.210".to_string(),
+                local_port: 11740,
+                remote_port: 10102,
+                ..Default::default()
+            },
+            ProxyItem {
+                name: "PLC0".to_string(),
+                local_ip: "192.168.1.10".to_string(),
+                local_port: 11740,
+                remote_port: 10103,
+                ..Default::default()
+            },
+        ];
         c
     }
 
@@ -756,4 +780,54 @@ pub fn is_autostart_enabled() -> bool {
 
 pub fn set_autostart(on: bool) -> bool {
     autostart::set(on)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 出厂默认配置：服务器地址与现场 4 条映射，且能通过校验。
+    #[test]
+    fn create_default_matches_site_template() {
+        let c = FrpConfig::create_default();
+        assert_eq!(c.server_addr, "124.221.183.24");
+        assert_eq!(c.server_port, 7000);
+        assert!(c.token.is_empty(), "token 不写进公开仓库，留空由现场填写");
+        assert!(c.validate().is_empty(), "默认配置应能直接通过校验");
+        let expect = [
+            ("HMI1", "192.168.1.100", 12345, 10100),
+            ("PLC1", "192.168.1.10", 11740, 10101),
+            ("PLC2", "192.168.1.210", 11740, 10102),
+            ("PLC0", "192.168.1.10", 11740, 10103),
+        ];
+        assert_eq!(c.proxies.len(), expect.len());
+        for (p, e) in c.proxies.iter().zip(expect.iter()) {
+            assert_eq!(p.name, e.0);
+            assert_eq!(p.local_ip, e.1);
+            assert_eq!(p.local_port, e.2);
+            assert_eq!(p.remote_port, e.3);
+            assert_eq!(p.normalized_type(), "tcp");
+        }
+    }
+
+    /// 默认配置写成 TOML 后再读回来，内容保持一致（界面首次显示 = 保存后再次打开）。
+    #[test]
+    fn default_roundtrip() {
+        let c = FrpConfig::create_default();
+        let dir = std::env::temp_dir().join("frp-default-roundtrip-test");
+        let _ = fs::create_dir_all(&dir);
+        let path = dir.join(CFG_NAME);
+        c.save(&path).unwrap();
+        let back = FrpConfig::load(&path);
+        assert_eq!(back.server_addr, c.server_addr);
+        assert_eq!(back.server_port, c.server_port);
+        assert_eq!(back.proxies.len(), c.proxies.len());
+        for (a, b) in back.proxies.iter().zip(c.proxies.iter()) {
+            assert_eq!(a.name, b.name);
+            assert_eq!(a.local_ip, b.local_ip);
+            assert_eq!(a.local_port, b.local_port);
+            assert_eq!(a.remote_port, b.remote_port);
+        }
+        let _ = fs::remove_file(&path);
+    }
 }
