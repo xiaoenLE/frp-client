@@ -1043,7 +1043,7 @@ impl App {
                 if !set.contains(&(p.local_port as u16)) {
                     self.log_color(
                         &format!(
-                            "提示：本地端口 {} 当前没有{}程序在监听，「{}」映射后访问会连不上",
+                            "提示：本地端口 {} 当前没有{}程序在监听，「{}」映射暂时不可用（会跳过该映射，不影响其他映射；启动本地服务后自动恢复）",
                             p.local_port,
                             if is_udp { " UDP " } else { " TCP " },
                             p.name
@@ -1303,6 +1303,10 @@ impl App {
         GetClientRect(self.hwnd, &mut rc);
         let w = rc.right;
         let h = rc.bottom;
+
+        // 先铺满整窗底色。WM_ERASEBKGND 直接返回 1 不擦背景，如果这里不铺满，
+        // 窗口尺寸变化 / 控件重新布局后旧位置不会重绘，Win11 下会留下复选框等残影。
+        FillRect(hdc, &rc, self.br_bg);
 
         // 头部白底
         let head = RECT { left: 0, top: 0, right: w, bottom: self.s(64) };

@@ -1,14 +1,14 @@
-# FRP 客户端 · 原生 Rust 版 v3.1.0
+# FRP 客户端 · 原生 Rust 版 v3.1.1
 
 用 Rust 从头重写的 FRP 内网穿透客户端：**单文件、无 .NET、无 frpc.exe、无 Go 运行时**。
 GUI 用纯 Win32 API 手写，frp 协议（TLS / WebSocket / WSS + yamux + 控制流加密 + tcp/udp/http/https 映射）内嵌在同一个进程里。
-已与 **frps v0.71 / v0.72** 实测互通（v3.0.0 起适配 0.72 服务端，v3.1.0 增加 http/https 映射与 websocket/wss 传输）。
+已与 **frps v0.71 / v0.72** 实测互通（v3.0.0 起适配 0.72 服务端，v3.1.1 增加 http/https 映射与 websocket/wss 传输）。
 
 ## 体积 / 内存对比（本机实测）
 
 | | 旧版 C# + frpc.exe | 原生 Rust 版 |
 | --- | --- | --- |
-| 交付物 | `FrpClient.exe` 6.2 MB + `frpc.exe` 16 MB | `FrpClient-Rust-v3.1.0.exe` **约 0.86 MB** |
+| 交付物 | `FrpClient.exe` 6.2 MB + `frpc.exe` 16 MB | `FrpClient-Rust-v3.1.1.exe` **约 0.86 MB** |
 | 进程数 / 线程数 | 2 个进程 | **1 个进程 / 4 个线程** |
 | 私有内存 | 30.2 MB + 21.1 MB ≈ **51.3 MB** | **约 4.8 MB** |
 | 工作集（含共享 DLL） | 42 MB + 16 MB ≈ **58 MB** | **约 21 MB** |
@@ -77,7 +77,7 @@ cd rust
 build.bat
 ```
 
-或手动：`cargo build --release`，产物在 `target\release\FrpClient.exe`（`build.bat` 会按 `Cargo.toml` 版本号另存为 `out\FrpClient-Rust-v3.1.0.exe` 并复制到上一级目录，同时更新无版本号副本 `FrpClient-Rust.exe`）。
+或手动：`cargo build --release`，产物在 `target\release\FrpClient.exe`（`build.bat` 会按 `Cargo.toml` 版本号另存为 `out\FrpClient-Rust-v3.1.1.exe` 并复制到上一级目录，同时更新无版本号副本 `FrpClient-Rust.exe`）。
 
 工具链说明：
 

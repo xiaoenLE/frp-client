@@ -787,6 +787,26 @@ async fn handle_req_work_conn(mux: Mux, proxies: Vec<ProxyItem>, run_id: String,
     }
 }
 
+/// 同一映射的「本地服务连不上」提示去重：30 秒内只提示一次，避免每次外部访问都刷一行红字。
+static LOCAL_ERR_AT: std::sync::LazyLock<std::sync::Mutex<HashMap<String, Instant>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+fn should_hint_local_error(name: &str) -> bool {
+    let now = Instant::now();
+    let mut m = LOCAL_ERR_AT.lock().unwrap();
+    match m.get(name) {
+        Some(t) if now.duration_since(*t) < Duration::from_secs(30) => false,
+        _ => {
+            m.insert(name.to_string(), now);
+            true
+        }
+    }
+}
+
+fn clear_local_error(name: &str) {
+    LOCAL_ERR_AT.lock().unwrap().remove(name);
+}
+
 async fn handle_tcp_work_conn(mut stream: tokio_util::compat::Compat<yamux::Stream>, proxy: ProxyItem, sink: Sink) {
     let ip = if proxy.local_ip.trim().is_empty() {
         "127.0.0.1"
@@ -796,23 +816,35 @@ async fn handle_tcp_work_conn(mut stream: tokio_util::compat::Compat<yamux::Stre
     let local = format!("{}:{}", ip, proxy.local_port);
     let tcp = match tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(&local)).await {
         Ok(Ok(s)) => s,
-        Ok(Err(e)) => {
-            log(
-                &sink,
-                format!("[{}] connect to local service error: {}", proxy.name, e),
-                LogColor::Err,
-            );
+        Ok(Err(_)) => {
+            // 本地端口没有程序监听：跳过这一次连接，只提示一次，其他映射照常工作
+            if should_hint_local_error(&proxy.name) {
+                log(
+                    &sink,
+                    format!(
+                        "[{}] 本地 {} 没有服务在监听，已跳过本次连接（不影响其他映射；本地服务启动后自动恢复）",
+                        proxy.name, local
+                    ),
+                    LogColor::Warn,
+                );
+            }
             return;
         }
         Err(_) => {
-            log(
-                &sink,
-                format!("[{}] connect to local service timeout: {}", proxy.name, local),
-                LogColor::Err,
-            );
+            if should_hint_local_error(&proxy.name) {
+                log(
+                    &sink,
+                    format!(
+                        "[{}] 连接本地 {} 超时，已跳过本次连接（不影响其他映射）",
+                        proxy.name, local
+                    ),
+                    LogColor::Warn,
+                );
+            }
             return;
         }
     };
+    clear_local_error(&proxy.name);
     let _ = tcp.set_nodelay(true);
     let mut tcp = tcp;
     let _ = tokio::io::copy_bidirectional(&mut stream, &mut tcp).await;

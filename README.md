@@ -1,10 +1,10 @@
-# FRP 客户端 v3.1.0（原生 Rust 版）
+# FRP 客户端 v3.1.1（原生 Rust 版）
 
 内网穿透小工具：改服务器信息、改端口映射，点一下开穿透。点 X 收进托盘，后台继续跑。
 
-> **当前主版本是 v3.1.0 原生 Rust 版**：单文件约 0.86 MB，不需要 .NET、不需要 frpc.exe，
+> **当前主版本是 v3.1.1 原生 Rust 版**：单文件约 0.86 MB，不需要 .NET、不需要 frpc.exe，
 > 内嵌 frp 协议（tcp / udp / http / https 映射，tcp / websocket / wss 传输，本地管理面板），
-> 兼容 frps v0.71 / v0.72。直接下载 Release 里的 `FrpClient-Rust-v3.1.0.exe` 即可使用。
+> 兼容 frps v0.71 / v0.72。直接下载 Release 里的 `FrpClient-Rust-v3.1.1.exe` 即可使用。
 > 源码与编译说明见 [`rust/README.md`](rust/README.md)，设计细节与支持的协议见本文末尾「Rust 原生版」一节。
 >
 > 下面是旧版 C#（v2.2.4）的文档，仍然可用，保留作参考。
@@ -164,12 +164,12 @@ python -c "import gzip,shutil;shutil.copyfileobj(open(r'C://tools_frp//frpc.exe'
 
 `python-backup\` 是第一版 Python + Tkinter 实现（打包 35 MB），仅作参考。
 
-## Rust 原生版（v3.1.0，新）
+## Rust 原生版（v3.1.1，新）
 
 `rust\` 目录是全原生 Rust 重写版，**不再需要 frpc.exe 和 .NET**：GUI 用纯 Win32 API，
 frp 协议（TLS / WebSocket / WSS + yamux + 控制流加密 + tcp/udp/http/https 映射 + 本地管理面板）内嵌在同一进程里。
 
-- 产物：`FrpClient-Rust-v3.1.0.exe`（`rust\out\` 与本目录各一份，均带版本号），约 **0.86 MB** 单文件；另保留无版本号副本 `FrpClient-Rust.exe` 指向最新版本。
+- 产物：`FrpClient-Rust-v3.1.1.exe`（`rust\out\` 与本目录各一份，均带版本号），约 **0.86 MB** 单文件；另保留无版本号副本 `FrpClient-Rust.exe` 指向最新版本。
 - 内存：私有内存约 **5 MB**、4 个线程（旧版 C# + frpc 合计约 51 MB 私有内存、2 个进程）。
 - 用法和界面与上面一致，配置同样读写 `frpc.toml` / `frp_client_ui.ini`；另外支持：
   - 映射类型 `http` / `https`（自定义域名、子域名、访问路径、HTTP Basic 认证、Host 重写），

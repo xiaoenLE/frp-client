@@ -7,7 +7,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub const APP_NAME: &str = "FRP 客户端";
-pub const APP_VERSION: &str = "3.1.0";
+pub const APP_VERSION: &str = "3.1.1";
 pub const CFG_NAME: &str = "frpc.toml";
 pub const UI_NAME: &str = "frp_client_ui.ini";
 
