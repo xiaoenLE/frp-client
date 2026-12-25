@@ -1,7 +1,19 @@
-# FRP 客户端（C# 版）v2.2.3
+# FRP 客户端 v3.1.0（原生 Rust 版）
 
 内网穿透小工具：改服务器信息、改端口映射，点一下开穿透。点 X 收进托盘，后台继续跑。
-**注意：从 v2.0 起已改成 C# (.NET Framework 4.8) 编译，不再用 PyInstaller，体积从 35MB 降到 6MB，杀软误报也少很多。**
+
+> **当前主版本是 v3.1.0 原生 Rust 版**：单文件约 0.86 MB，不需要 .NET、不需要 frpc.exe，
+> 内嵌 frp 协议（tcp / udp / http / https 映射，tcp / websocket / wss 传输，本地管理面板），
+> 兼容 frps v0.71 / v0.72。直接下载 Release 里的 `FrpClient-Rust-v3.1.0.exe` 即可使用。
+> 源码与编译说明见 [`rust/README.md`](rust/README.md)，设计细节与支持的协议见本文末尾「Rust 原生版」一节。
+>
+> 下面是旧版 C#（v2.2.4）的文档，仍然可用，保留作参考。
+
+---
+
+## 旧版：C# 版 v2.2.4
+
+旧版用 C# (.NET Framework 4.8) 编译，体积约 6 MB，依赖内置/配套的 `frpc.exe`。
 
 ![界面](screenshot.png)
 
@@ -11,10 +23,10 @@
 | --- | --- | --- |
 | `FrpClient.exe` | 6.2 MB | 运行入口（完整版，内嵌 frpc，单文件即用） |
 | `FrpClient-lite.exe` | 66 KB | 运行入口（精简版，需配同目录的 frpc.exe） |
-| `FrpClient-v2.2.3.exe` | 6.2 MB | 完整版副本，文件名带版本号，用于分发 |
-| `FrpClient-lite-v2.2.3.exe` | 66 KB | 精简版副本，文件名带版本号 |
-| `FRP客户端-v2.2.3-完整版.zip` | 6.0 MB | **直接发这个**：单文件 + 使用说明 |
-| `FRP客户端-v2.2.3-精简版.zip` | 6.1 MB | **怕被杀就发这个**：exe + frpc.exe + 说明 |
+| `FrpClient-v2.2.4.exe` | 6.2 MB | 完整版副本，文件名带版本号，用于分发 |
+| `FrpClient-lite-v2.2.4.exe` | 66 KB | 精简版副本，文件名带版本号 |
+| `FRP客户端-v2.2.4-完整版.zip` | 6.0 MB | **直接发这个**：单文件 + 使用说明 |
+| `FRP客户端-v2.2.4-精简版.zip` | 6.1 MB | **怕被杀就发这个**：exe + frpc.exe + 说明 |
 | `dotnet\` | — | 源码 + `build.bat` 打包脚本 |
 
 **两个版本的区别**
@@ -28,7 +40,7 @@
 | 可整体拷走 | 单文件随便拷 | 整个文件夹一起拷 |
 | 杀软风险 | 中（有释放行为） | 低（不释放任何文件） |
 
-版本号在这里能看到：窗口标题栏、exe 右键属性 → 详细信息（文件版本 2.2.3.0）、文件名。
+版本号在这里能看到：窗口标题栏、exe 右键属性 → 详细信息（文件版本 2.2.4.0）、文件名。
 
 ## 被杀毒软件拦了
 
@@ -106,15 +118,15 @@
 
 | 情况 | 提示 |
 | --- | --- |
-| 两条映射用同一远程端口 | 保存/启动时弹窗拒绝，指出是哪两条 |
+| 两条映射用同一远程端口（**同协议**，如都是 tcp） | 保存/启动时弹窗拒绝，指出是哪两条；**tcp 和 udp 可共用同一端口号**，不算冲突 |
 | 远程端口被服务器别的服务占用 | 日志红字（`port unavailable` / `already used`） |
 | 端口不在服务端 allowPorts 内 | 日志红字，需在 frps.toml 放行 |
-| 管理面板端口被占 | 日志警告 |
-| 本机端口没程序监听（仅 127.0.0.1 目标） | 日志提示 |
+| 管理面板端口被占 | 日志警告（管理面板只占本机 TCP，udp 映射不受影响） |
+| 本机端口没程序监听（仅 127.0.0.1 目标） | 按映射协议分别检查（tcp 查 TCP 监听、udp 查 UDP 端点），日志提示 |
 
 映射局域网设备（如 PLC）时不做本机端口检查。
 
-**多人使用注意**：同一个远程端口在服务器上只能挂一条隧道，第二个人会报「端口已被占用」，各自改一个。
+**多人使用注意**：同一个远程端口在同一种协议上只能挂一条隧道，第二个人会报「端口已被占用」，各自改一个；tcp 与 udp 可各挂一条同端口号的隧道。
 
 ## 自己编译 / 打包
 
@@ -143,6 +155,7 @@ python -c "import gzip,shutil;shutil.copyfileobj(open(r'C://tools_frp//frpc.exe'
 
 ## 更新记录
 
+- **v2.2.4**：远程端口冲突改为按「协议 + 端口」判断，tcp 和 udp 可共用同一端口号；本机端口监听自检按协议分别查（tcp / udp）。
 - **v2.2.3**：彻底移除「显示口令」勾选框；token 和本地管理面板密码始终以圆点遮挡，只能输入（含粘贴、退格），不能查看、不能复制或剪切（Ctrl+C / Ctrl+X / 右键复制均已屏蔽）。
 - **v2.2.2**：版本号进文件名与分发包；公开仓库前清空内置地址/token。
 - **v2.2.1**：精简版便携模式（配置跟程序目录走，不写 C 盘）。
@@ -150,3 +163,18 @@ python -c "import gzip,shutil;shutil.copyfileobj(open(r'C://tools_frp//frpc.exe'
 ## 历史版本
 
 `python-backup\` 是第一版 Python + Tkinter 实现（打包 35 MB），仅作参考。
+
+## Rust 原生版（v3.1.0，新）
+
+`rust\` 目录是全原生 Rust 重写版，**不再需要 frpc.exe 和 .NET**：GUI 用纯 Win32 API，
+frp 协议（TLS / WebSocket / WSS + yamux + 控制流加密 + tcp/udp/http/https 映射 + 本地管理面板）内嵌在同一进程里。
+
+- 产物：`FrpClient-Rust-v3.1.0.exe`（`rust\out\` 与本目录各一份，均带版本号），约 **0.86 MB** 单文件；另保留无版本号副本 `FrpClient-Rust.exe` 指向最新版本。
+- 内存：私有内存约 **5 MB**、4 个线程（旧版 C# + frpc 合计约 51 MB 私有内存、2 个进程）。
+- 用法和界面与上面一致，配置同样读写 `frpc.toml` / `frp_client_ui.ini`；另外支持：
+  - 映射类型 `http` / `https`（自定义域名、子域名、访问路径、HTTP Basic 认证、Host 重写），
+    需服务端 frps.toml 配 `vhostHTTPPort` / `vhostHTTPSPort`（子域名还需 `subDomainHost`）；
+  - 传输协议 `transport.protocol = "websocket"` / `"wss"`（界面左侧「传输协议」下拉选择）。
+- 源码、协议说明、编译方法（`rust\build.bat`）见 [`rust\README.md`](rust/README.md)。
+- 已验证：与 frps **v0.71 / v0.72** 互通（登录、心跳、TCP/UDP/HTTP/HTTPS 映射、websocket/wss 传输、
+  并发大流量、管理面板）；不包含 stcp/xtcp/tcpmux、kcp/quic 传输等未用到的类型。

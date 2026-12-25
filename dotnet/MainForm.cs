@@ -723,7 +723,8 @@ namespace FrpClient
         void AddProxy()
         {
             int suggest = 8000;
-            while (_proxies.Exists(x => x.RemotePort == suggest)) suggest++;
+            // 新映射默认 tcp，只避开已被 tcp 映射占用的远程端口（udp 同端口号不冲突）
+            while (_proxies.Exists(x => x.RemotePort == suggest && FrpConfig.NormalizeType(x.Type) == "tcp")) suggest++;
             using (var dlg = new ProxyDialog(null, suggest))
             {
                 if (dlg.ShowDialog(this) == DialogResult.OK && dlg.Result != null)
@@ -865,24 +866,28 @@ namespace FrpClient
                 return;
             }
 
-            // 启动前自检
-            var listening = Net.ListeningPorts();
-            if (listening != null)
+            // 启动前自检（TCP / UDP 分开查，同端口号互不影响）
+            var tcpListen = Net.ListeningPorts("tcp");
+            var udpListen = Net.ListeningPorts("udp");
+            if (tcpListen != null)
             {
-                if (cfg.WebEnabled && cfg.WebPort > 0 && listening.Contains(cfg.WebPort))
+                if (cfg.WebEnabled && cfg.WebPort > 0 && tcpListen.Contains(cfg.WebPort))
                     Log("警告：本地管理面板端口 " + cfg.WebPort +
                         " 已被其他程序占用，frpc 会启动失败；请改端口或取消勾选「启用本地管理面板」", WarnColor);
-                foreach (var p in cfg.Proxies)
-                {
-                    // 目标是局域网里的其它设备（如 PLC）时，本机端口检测没有意义
-                    var ip = (p.LocalIp ?? "").Trim();
-                    bool onThisMachine = ip.Length == 0 || ip == "127.0.0.1" ||
-                                         ip.Equals("localhost", StringComparison.OrdinalIgnoreCase);
-                    if (!onThisMachine) continue;
-                    if (!listening.Contains(p.LocalPort))
-                        Log("提示：本地端口 " + p.LocalPort + " 当前没有程序在监听，「" + p.Name +
-                            "」映射后访问会连不上", WarnColor);
-                }
+            }
+            foreach (var p in cfg.Proxies)
+            {
+                // 目标是局域网里的其它设备（如 PLC）时，本机端口检测没有意义
+                var ip = (p.LocalIp ?? "").Trim();
+                bool onThisMachine = ip.Length == 0 || ip == "127.0.0.1" ||
+                                     ip.Equals("localhost", StringComparison.OrdinalIgnoreCase);
+                if (!onThisMachine) continue;
+                bool isUdp = FrpConfig.NormalizeType(p.Type) == "udp";
+                var listening = isUdp ? udpListen : tcpListen;
+                if (listening == null) continue;
+                if (!listening.Contains(p.LocalPort))
+                    Log("提示：本地端口 " + p.LocalPort + " 当前没有" + (isUdp ? " UDP " : " TCP ") +
+                        "程序在监听，「" + p.Name + "」映射后访问会连不上", WarnColor);
             }
 
             try { cfg.Save(_cfgPath); }
@@ -1272,7 +1277,7 @@ namespace FrpClient
 
             L("远程端口");
             tRPort = NewTxt(d.RemotePort > 0 ? d.RemotePort.ToString() : "", x, y, w);
-            hint("", "服务器上对外开放的端口");
+            hint("", "服务器上对外开放的端口，tcp/udp 可共用同一端口号");
             y += 38;
 
             var btnOk = new Button

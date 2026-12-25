@@ -12,7 +12,7 @@ namespace FrpClient
     public static class AppInfo
     {
         public const string Name = "FRP 客户端";
-        public const string Version = "2.2.3";
+        public const string Version = "2.2.4";
 
         public const string CfgName = "frpc.toml";
         public const string UiName = "frp_client_ui.ini";
@@ -405,13 +405,15 @@ namespace FrpClient
             if (Proxies.Count == 0) errs.Add("至少需要一条端口映射");
 
             var names = new HashSet<string>();
-            var rports = new Dictionary<int, string>();
+            // 远程端口冲突按「协议 + 端口」判断：tcp 和 udp 可以共用同一个端口号
+            var rports = new Dictionary<string, string>();
 
             for (int i = 0; i < Proxies.Count; i++)
             {
                 var p = Proxies[i];
                 var n = (p.Name ?? "").Trim();
                 var tag = string.IsNullOrEmpty(n) ? ("第 " + (i + 1) + " 条") : n;
+                var type = NormalizeType(p.Type);
 
                 if (string.IsNullOrEmpty(n)) errs.Add("第 " + (i + 1) + " 条映射缺少名称");
                 else if (names.Contains(n)) errs.Add("映射名称重复：" + n);
@@ -422,24 +424,36 @@ namespace FrpClient
                 {
                     errs.Add("「" + tag + "」远程端口无效");
                 }
-                else if (rports.ContainsKey(p.RemotePort))
+                else
                 {
-                    errs.Add("远程端口 " + p.RemotePort + " 被「" + rports[p.RemotePort] + "」和「" + tag +
-                             "」重复使用，请换一个端口");
+                    var key = type + ":" + p.RemotePort;
+                    if (rports.ContainsKey(key))
+                    {
+                        errs.Add("远程端口 " + p.RemotePort + "（" + type + "）被「" + rports[key] + "」和「" + tag +
+                                 "」重复使用，请换一个端口（tcp 和 udp 可共用同一端口号）");
+                    }
+                    else rports[key] = tag;
                 }
-                else rports[p.RemotePort] = tag;
             }
 
             if (WebEnabled && WebPort > 0)
             {
                 foreach (var p in Proxies)
                 {
-                    if (p.RemotePort == WebPort)
+                    // 管理面板只占本机 TCP，udp 映射不受影响
+                    if (NormalizeType(p.Type) == "tcp" && p.RemotePort == WebPort)
                         errs.Add("「" + (string.IsNullOrEmpty(p.Name) ? "?" : p.Name) + "」的远程端口 " + WebPort +
                                  " 与本地管理面板端口相同，请换一个");
                 }
             }
             return errs;
+        }
+
+        /// <summary>协议归一化：空值按 tcp，统一小写。</summary>
+        public static string NormalizeType(string type)
+        {
+            var t = (type ?? "").Trim().ToLowerInvariant();
+            return t.Length == 0 ? "tcp" : t;
         }
 
         // ---------- 工具 ----------
@@ -498,12 +512,14 @@ namespace FrpClient
     /// <summary>本机端口占用探测 + 简易 UI 状态记忆。</summary>
     public static class Net
     {
-        public static HashSet<int> ListeningPorts()
+        /// <summary>本机正在监听的端口（按协议分别查：tcp 看 LISTENING，udp 看 UDP 端点）。</summary>
+        public static HashSet<int> ListeningPorts(string proto)
         {
+            bool udp = string.Equals((proto ?? "tcp").Trim(), "udp", StringComparison.OrdinalIgnoreCase);
             var set = new HashSet<int>();
             try
             {
-                var psi = new ProcessStartInfo("netstat", "-ano -p tcp")
+                var psi = new ProcessStartInfo("netstat", "-ano -p " + (udp ? "udp" : "tcp"))
                 {
                     RedirectStandardOutput = true,
                     UseShellExecute = false,
@@ -516,7 +532,11 @@ namespace FrpClient
                     string line;
                     while ((line = p.StandardOutput.ReadLine()) != null)
                     {
-                        if (line.IndexOf("LISTENING", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                        if (udp)
+                        {
+                            if (!line.TrimStart().StartsWith("UDP", StringComparison.OrdinalIgnoreCase)) continue;
+                        }
+                        else if (line.IndexOf("LISTENING", StringComparison.OrdinalIgnoreCase) < 0) continue;
                         var parts = line.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
                         if (parts.Length < 2) continue;
                         var addr = parts[1];

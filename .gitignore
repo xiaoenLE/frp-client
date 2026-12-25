@@ -9,6 +9,8 @@ dotnet/build-lite/
 # ---- 打包出来的 exe / 分发包 ----
 FrpClient.exe
 FrpClient-lite.exe
+FrpClient-Rust.exe
+FrpClient-Rust-v*.exe
 FrpClient-v*.exe
 FrpClient-lite-v*.exe
 *.zip
