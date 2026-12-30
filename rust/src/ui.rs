@@ -76,14 +76,6 @@ const WM_APP_TRAY: u32 = WM_APP + 2;
 const CF_UNICODETEXT: u32 = 13;
 const LVM_SETITEMSTATE: u32 = 0x102B;
 
-// ================= 跨线程事件队列 =================
-enum UiEvent {
-    Log(String, LogColor),
-    Status(u8, String),
-    ProxyReady(String, String),
-    Finished(i32),
-}
-
 /// 计算某条映射的公网访问地址（tcp/udp 为 IP:端口；http/https 为 协议://域名[:端口]）。
 /// `remote` 是服务端 NewProxyResp 返回的 remote_addr（http/https 会给出实际域名与 vhost 端口）。
 fn public_addrs(p: &ProxyItem, server_addr: &str, remote: Option<&str>) -> Vec<String> {
@@ -117,16 +109,18 @@ fn public_addrs(p: &ProxyItem, server_addr: &str, remote: Option<&str>) -> Vec<S
         _ => Vec::new(),
     }
 }
-static UI_QUEUE: OnceLock<Mutex<VecDeque<UiEvent>>> = OnceLock::new();
+
+// ================= 跨线程事件队列 =================
+static UI_QUEUE: OnceLock<Mutex<VecDeque<ClientEvent>>> = OnceLock::new();
 static UI_HWND: AtomicIsize = AtomicIsize::new(0);
 static OLD_SECRET_PROC: AtomicIsize = AtomicIsize::new(0);
 static OLD_LIST_PROC: AtomicIsize = AtomicIsize::new(0);
 
-fn ui_queue() -> &'static Mutex<VecDeque<UiEvent>> {
+fn ui_queue() -> &'static Mutex<VecDeque<ClientEvent>> {
     UI_QUEUE.get_or_init(|| Mutex::new(VecDeque::new()))
 }
 
-fn post_ui_event(ev: UiEvent) {
+fn post_ui_event(ev: ClientEvent) {
     ui_queue().lock().unwrap().push_back(ev);
     let h = UI_HWND.load(Ordering::Relaxed);
     if h != 0 {
@@ -191,7 +185,6 @@ pub struct App {
     proxies: Vec<ProxyItem>,
     client: Option<ClientHandle>,
     shared: SharedState,
-    stopping: bool,
     ui_ready: bool,
     really_exit: bool,
     auto_connect: bool,
@@ -935,7 +928,7 @@ impl App {
         }
         InvalidateRect(self.h_status, std::ptr::null(), 1);
         InvalidateRect(self.h_lamp, std::ptr::null(), 1);
-        let running = kind == 1 || kind == 2;
+        let running = self.client.is_some();
         EnableWindow(self.h_btn_start, if running { 0 } else { 1 });
         EnableWindow(self.h_btn_stop, if running { 1 } else { 0 });
         InvalidateRect(self.h_btn_start, std::ptr::null(), 1);
@@ -1069,14 +1062,8 @@ impl App {
             ),
             LogColor::Sub,
         );
-        self.stopping = false;
         self.remote_addrs.clear();
-        let sink: client::Sink = Arc::new(|ev: ClientEvent| match ev {
-            ClientEvent::Log(text, color) => post_ui_event(UiEvent::Log(text, color)),
-            ClientEvent::Status(kind, text) => post_ui_event(UiEvent::Status(kind, text)),
-            ClientEvent::ProxyReady(name, addr) => post_ui_event(UiEvent::ProxyReady(name, addr)),
-            ClientEvent::Finished(code) => post_ui_event(UiEvent::Finished(code)),
-        });
+        let sink: client::Sink = Arc::new(post_ui_event);
         let handle = client::start(&cfg, self.shared.clone(), sink);
         self.client = Some(handle);
         self.set_status(1, "连接中…");
@@ -1090,34 +1077,43 @@ impl App {
         if manual {
             self.log_color("正在停止 frp 客户端 ...", LogColor::Warn);
         }
-        self.stopping = true;
         if let Some(mut h) = self.client.take() {
             h.stop();
         }
+        // stop 已 join 唯一的客户端线程，旧的 Finished 不能再影响下一次启动。
+        ui_queue().lock().unwrap().clear();
+        self.clear_remote_addrs();
         self.set_status(0, "未启动");
     }
 
-    unsafe fn on_client_event(&mut self, ev: UiEvent) {
+    unsafe fn clear_remote_addrs(&mut self) {
+        if !self.remote_addrs.is_empty() {
+            self.remote_addrs.clear();
+            self.refresh_list();
+        }
+    }
+
+    unsafe fn on_client_event(&mut self, ev: ClientEvent) {
         match ev {
-            UiEvent::Log(text, color) => self.log_raw(&text, color),
-            UiEvent::Status(kind, text) => self.set_status(kind, &text),
-            UiEvent::ProxyReady(name, addr) => {
+            ClientEvent::Log(text, color) => self.log_raw(&text, color),
+            ClientEvent::Status(kind, text) => {
+                if kind == 1 {
+                    self.clear_remote_addrs();
+                }
+                self.set_status(kind, &text);
+            }
+            ClientEvent::ProxyReady(name, addr) => {
                 self.remote_addrs.insert(name, addr);
                 self.refresh_list();
             }
-            UiEvent::Finished(code) => {
+            ClientEvent::Finished(code) => {
                 self.client = None;
-                if self.stopping {
-                    self.stopping = false;
+                self.clear_remote_addrs();
+                if code == 0 {
                     self.set_status(0, "未启动");
                 } else {
-                    if code != 0 {
-                        self.log_color(&format!("客户端已退出（代码 {}）", code), LogColor::Warn);
-                    }
-                    self.set_status(
-                        if code == 0 { 0 } else { 3 },
-                        if code == 0 { "未启动" } else { "已断开" },
-                    );
+                    self.log_color("客户端已停止，请检查上面的报错", LogColor::Warn);
+                    self.set_status(3, "连接失败");
                 }
             }
         }
@@ -1580,6 +1576,7 @@ impl App {
                 MB_YESNO | MB_ICONQUESTION,
             );
             if yes != IDYES {
+                self.really_exit = false;
                 return 0;
             }
             self.stop_tunnel(false);
@@ -2469,7 +2466,6 @@ pub fn run() {
             proxies: Vec::new(),
             client: None,
             shared: SharedState::default(),
-            stopping: false,
             ui_ready: false,
             really_exit: false,
             auto_connect: ui_state.auto_connect,

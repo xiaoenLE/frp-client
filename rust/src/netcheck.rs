@@ -1,15 +1,45 @@
-//! 本机端口监听探测：直接查系统 TCP/UDP 表（iphlpapi），不启动 netstat 进程。
+//! 通过 Windows IP Helper 检查到服务器的路由和本机监听端口。
 
 use std::collections::HashSet;
+use std::net::SocketAddr;
+
+/// 只查询本机路由表及出口网卡，不发探测包，也不要求局域网能访问公网。
+pub fn has_route(target: SocketAddr) -> bool {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetBestInterfaceEx, GetIfEntry2, MIB_IF_ROW2,
+    };
+    use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6, SOCKADDR_INET};
+
+    // SOCKADDR_INET 的两个成员都以地址族开头，按实际地址族填充。
+    unsafe {
+        let mut addr: SOCKADDR_INET = std::mem::zeroed();
+        match target {
+            SocketAddr::V4(v4) => {
+                addr.Ipv4.sin_family = AF_INET;
+                addr.Ipv4.sin_addr.S_un.S_addr = u32::from_ne_bytes(v4.ip().octets());
+            }
+            SocketAddr::V6(v6) => {
+                addr.Ipv6.sin6_family = AF_INET6;
+                addr.Ipv6.sin6_addr.u.Byte = v6.ip().octets();
+                addr.Ipv6.Anonymous.sin6_scope_id = v6.scope_id();
+            }
+        }
+        let mut iface: MIB_IF_ROW2 = std::mem::zeroed();
+        GetBestInterfaceEx(std::ptr::addr_of!(addr).cast(), &mut iface.InterfaceIndex) == 0
+            && GetIfEntry2(&mut iface) == 0
+            && iface.OperStatus == IfOperStatusUp
+    }
+}
 
 /// 正在监听的端口（按协议分别查：tcp 看监听表，udp 看 UDP 端点表）。
 #[cfg(windows)]
 pub fn listening_ports(udp: bool) -> Option<HashSet<u16>> {
-    use windows_sys::Win32::NetworkManagement::IpHelper::{GetExtendedTcpTable, GetExtendedUdpTable};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetExtendedTcpTable, GetExtendedUdpTable, TCP_TABLE_BASIC_LISTENER, UDP_TABLE_BASIC,
+    };
 
     const AF_INET: u32 = 2;
-    const TCP_TABLE_BASIC_LISTENER: i32 = 2;
-    const UDP_TABLE_BASIC: i32 = 1;
 
     let mut set = HashSet::new();
     unsafe {
@@ -55,4 +85,21 @@ pub fn listening_ports(udp: bool) -> Option<HashSet<u16>> {
 #[cfg(not(windows))]
 pub fn listening_ports(_udp: bool) -> Option<HashSet<u16>> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{TcpListener, TcpStream, UdpSocket};
+
+    #[test]
+    fn reports_listeners_and_udp_endpoints_only() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let tcp_ports = listening_ports(false).unwrap();
+        assert!(tcp_ports.contains(&listener.local_addr().unwrap().port()));
+        assert!(!tcp_ports.contains(&client.local_addr().unwrap().port()));
+        assert!(listening_ports(true).unwrap().contains(&udp.local_addr().unwrap().port()));
+    }
 }

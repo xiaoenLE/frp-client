@@ -4,14 +4,14 @@
 
 Configure an frp server, manage port mappings, and start or stop tunnels from a native Windows desktop app. Closing the window keeps active connections running in the system tray.
 
-**[Download v3.2.0 from GitHub Releases](https://github.com/xiaoenLE/frp-client/releases)** · [Rust source](rust) · [Protocol and build notes in Chinese](rust/README.md) · [Legacy C# client](#legacy-client)
+**[GitHub Releases](https://github.com/xiaoenLE/frp-client/releases)** · [Rust source](rust) · [Protocol and build notes in Chinese](rust/README.md) · [Legacy C# client](#legacy-client)
 
-The current release, `FrpClient-Rust-v3.2.0.exe`, is a single executable of about 0.86 MB. It uses Win32 for the interface and implements the frp client in the same process. It runs without .NET or a separate `frpc.exe`.
+The current build, `FrpClient-Rust-v3.2.1.exe`, is a single executable of about 0.83 MiB. It uses Win32 for the interface and implements the frp client in the same process. It runs without .NET or a separate `frpc.exe`.
 
 ## Quick start
 
-1. Download and run `FrpClient-Rust-v3.2.0.exe`.
-2. **Review the server and all mappings before connecting.** If the client finds no `frpc.toml`, v3.2.0 loads a site-specific server and four example TCP mappings named `HMI1`, `PLC1`, `PLC2`, and `PLC0`. Replace the server with one you administer and remove mappings you do not need. Existing configurations take precedence.
+1. Build and run `FrpClient-Rust-v3.2.1.exe`.
+2. **Review the server and all mappings before connecting.** If the client finds no `frpc.toml`, the client loads a site-specific server and four example TCP mappings named `HMI1`, `PLC1`, `PLC2`, and `PLC0`. Replace the server with one you administer and remove mappings you do not need. Existing configurations take precedence.
 3. Enter the server address, port, and token matching your `frps.toml`. The token and local dashboard password fields mask input and disable copying and cutting.
 4. Select **Add** (新增) to create a mapping or double-click a row to edit it. Check the local address, service port, and remote endpoint. Save the configuration (保存配置).
 5. Select **Start** (启动穿透). Look for a green indicator and `start proxy success` for the mapping in the log.
@@ -35,6 +35,7 @@ The project has tested **frps v0.71 and v0.72** for login, heartbeats, all four 
 
 ## Tray and startup
 
+- **Automatic reconnection** (v3.2.1) checks the server route and network adapter every two seconds while offline. The client reconnects when the route returns. If the server remains unreachable, the retry interval grows from one to 30 seconds. Stop cancels retries.
 - **Connect on launch** (启动后自动连接) starts the configured tunnels when the app opens.
 - **Start at sign-in** (开机自启) registers the executable under the current user's Windows Run key.
 - **Start in tray** (启动后收进托盘) opens the app without showing its main window.
@@ -67,7 +68,7 @@ cd rust
 build.bat
 ```
 
-The script reads the version from `Cargo.toml` and produces `out\FrpClient-Rust-v3.2.0.exe`. It also copies the versioned executable to the repository root and updates `FrpClient-Rust.exe`. For a manual build with the MSVC toolchain and Visual Studio Build Tools, run `cargo build --release` in `rust`. The result is `target\release\FrpClient.exe`.
+The script reads the version from `Cargo.toml` and produces `out\FrpClient-Rust-v3.2.1.exe`. It also copies the versioned executable to the repository root and updates `FrpClient-Rust.exe`. For a manual build with the MSVC toolchain and Visual Studio Build Tools, run `cargo build --release` in `rust`. The result is `target\release\FrpClient.exe`.
 
 Run `cargo test --features cli` in the same directory for the Rust unit tests. See [rust/README.md](rust/README.md) for the GNU toolchain, resource compiler, and command-line build.
 

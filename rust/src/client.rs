@@ -3,7 +3,8 @@
 //! 支持 tcp / udp 端口映射、token 认证、心跳、断线上报、本地管理面板。
 //! 不依赖 frpc.exe，也没有 .NET / Go 运行时。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -13,6 +14,8 @@ use serde_json::json;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinSet;
+use tokio::time::{sleep, timeout};
 use tokio_util::compat::{FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
 
 use crate::config::{normalize_type, FrpConfig, ProxyItem};
@@ -20,6 +23,9 @@ use crate::config::{normalize_type, FrpConfig, ProxyItem};
 /// 对外声明的 frp 协议版本（服务端仅记录，不校验；v1 线协议在 0.71 / 0.72 上通用）。
 pub const CLIENT_VERSION: &str = "0.72.0";
 
+const NETWORK_POLL: Duration = Duration::from_secs(2);
+const MAX_RETRY: Duration = Duration::from_secs(30);
+const IO_TIMEOUT: Duration = Duration::from_secs(10);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(90);
 
@@ -151,48 +157,45 @@ pub fn start(cfg: &FrpConfig, shared: SharedState, sink: Sink) -> ClientHandle {
     }
 
     let (stop_tx, stop_rx) = oneshot::channel::<()>();
-    let sink2 = sink.clone();
     let join = std::thread::Builder::new()
         .name("frp-client".to_string())
         .spawn(move || {
             let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
                 Ok(r) => r,
                 Err(e) => {
-                    sink2(ClientEvent::Log(format!("创建运行时失败：{}", e), LogColor::Err));
-                    sink2(ClientEvent::Finished(1));
+                    sink(ClientEvent::Log(format!("创建运行时失败：{}", e), LogColor::Err));
+                    sink(ClientEvent::Finished(1));
                     return;
                 }
             };
-            let sink_in = sink2.clone();
-            let code = rt.block_on(async move {
-                let sink_inner = sink_in.clone();
+            let code = rt.block_on(async {
                 let admin_task = match &opts.web {
                     Some((port, user, pass)) => Some(tokio::spawn(crate::admin::run_admin(
                         *port,
                         user.clone(),
                         pass.clone(),
                         shared.clone(),
-                        sink_inner.clone(),
+                        sink.clone(),
                     ))),
                     None => None,
                 };
                 let code = tokio::select! {
+                    biased;
                     _ = stop_rx => {
-                        sink_inner(ClientEvent::Log("正在停止 frp 客户端 ...".to_string(), LogColor::Warn));
+                        sink(ClientEvent::Log("正在停止 frp 客户端 ...".to_string(), LogColor::Warn));
                         0
                     }
-                    c = run_session(&opts, &shared, &sink_inner) => c,
+                    c = run_client(&opts, &shared, &sink) => c,
                 };
                 if let Some(t) = admin_task {
                     t.abort();
                 }
-                {
-                    let mut st = shared.0.lock().unwrap();
-                    st.connected = false;
-                }
+                shared.0.lock().unwrap().reset_session();
                 code
             });
-            sink2(ClientEvent::Finished(code));
+            // DNS 解析可能正在系统线程中阻塞，停止按钮无需等待它完成。
+            rt.shutdown_background();
+            sink(ClientEvent::Finished(code));
         })
         .expect("spawn frp-client thread");
 
@@ -321,13 +324,13 @@ struct Mux {
 }
 
 impl Mux {
-    fn start<S>(io: S) -> Mux
+    fn start<S>(io: S, tasks: &mut JoinSet<()>) -> Mux
     where
         S: futures::io::AsyncRead + futures::io::AsyncWrite + Unpin + Send + 'static,
     {
         let (tx, mut rx) = mpsc::unbounded_channel::<oneshot::Sender<yamux::Stream>>();
         let mut conn = yamux::Connection::new(io, yamux::Config::default(), yamux::Mode::Client);
-        tokio::spawn(async move {
+        tasks.spawn(async move {
             let mut pending: Option<oneshot::Sender<yamux::Stream>> = None;
             let mut rx_open = true;
             futures::future::poll_fn(move |cx| {
@@ -399,12 +402,12 @@ fn sni_host(addr: &str) -> String {
     }
 }
 
-fn tls_connector() -> native_tls::TlsConnector {
+fn tls_connector() -> Result<native_tls::TlsConnector, String> {
     native_tls::TlsConnector::builder()
         .danger_accept_invalid_certs(true)
         .danger_accept_invalid_hostnames(true)
         .build()
-        .expect("build tls connector")
+        .map_err(|e| format!("创建 TLS 连接器失败：{e}"))
 }
 
 fn err_text(e: &std::io::Error) -> String {
@@ -416,93 +419,134 @@ fn err_text(e: &std::io::Error) -> String {
     }
 }
 
-async fn run_session(opts: &Options, shared: &SharedState, sink: &Sink) -> i32 {
-    let server = format!("{}:{}", opts.addr, opts.port);
-
-    // ---- TCP 连接 ----
-    let tcp = match tokio::time::timeout(Duration::from_secs(10), TcpStream::connect(&server)).await {
-        Ok(Ok(s)) => s,
-        Ok(Err(e)) => return fail_connect(sink, format!("connect to server error: {}", err_text(&e))),
-        Err(_) => return fail_connect(sink, "connect to server error: connect timeout".to_string()),
-    };
-    let _ = tcp.set_nodelay(true);
-    let connector = tokio_native_tls::TlsConnector::from(tls_connector());
-    let sni = sni_host(&opts.addr);
-    let proto = crate::config::normalize_protocol(&opts.protocol);
-
-    match proto.as_str() {
-        "websocket" => {
-            // TCP → WebSocket 握手（/~!frp）→ 0x17 + TLS → yamux，与 frpc 的 websocket 传输一致
-            let host = format!("{}:{}", opts.addr, opts.port);
-            let mut ws = match tokio::time::timeout(Duration::from_secs(10), crate::ws::connect(tcp, &host)).await {
-                Ok(Ok(w)) => w,
-                Ok(Err(e)) => return fail_connect(sink, format!("connect to server error: {}", e)),
-                Err(_) => return fail_connect(sink, "connect to server error: websocket handshake timeout".to_string()),
-            };
-            if let Err(e) = ws.write_all(&[0x17u8]).await {
-                return fail_connect(sink, format!("connect to server error: {}", err_text(&e)));
-            }
-            let tls = match tokio::time::timeout(Duration::from_secs(10), connector.connect(&sni, ws)).await {
-                Ok(Ok(t)) => t,
-                Ok(Err(e)) => return fail_connect(sink, format!("connect to server error: TLS handshake failed: {}", e)),
-                Err(_) => return fail_connect(sink, "connect to server error: TLS handshake timeout".to_string()),
-            };
-            run_over(tls.compat(), opts, shared, sink).await
-        }
-        "wss" => {
-            // TCP → TLS → WebSocket 握手 → yamux（wss 用于前置 HTTPS 反代，反代终止 TLS，内层不再套 TLS）
-            let tls = match tokio::time::timeout(Duration::from_secs(10), connector.connect(&sni, tcp)).await {
-                Ok(Ok(t)) => t,
-                Ok(Err(e)) => return fail_connect(sink, format!("connect to server error: TLS handshake failed: {}", e)),
-                Err(_) => return fail_connect(sink, "connect to server error: TLS handshake timeout".to_string()),
-            };
-            let host = opts.addr.clone();
-            let ws = match tokio::time::timeout(Duration::from_secs(10), crate::ws::connect(tls, &host)).await {
-                Ok(Ok(w)) => w,
-                Ok(Err(e)) => return fail_connect(sink, format!("connect to server error: {}", e)),
-                Err(_) => return fail_connect(sink, "connect to server error: websocket handshake timeout".to_string()),
-            };
-            run_over(ws.compat(), opts, shared, sink).await
-        }
-        _ => {
-            // 默认 tcp：TCP → 0x17 头字节 + TLS → yamux（与 frpc 默认行为一致，不校验证书）
-            let mut tcp = tcp;
-            if let Err(e) = tcp.write_all(&[0x17u8]).await {
-                return fail_connect(sink, format!("connect to server error: {}", err_text(&e)));
-            }
-            let tls = match connector.connect(&sni, tcp).await {
-                Ok(t) => t,
-                Err(e) => return fail_connect(sink, format!("connect to server error: TLS handshake failed: {}", e)),
-            };
-            run_over(tls.compat(), opts, shared, sink).await
+impl AdminState {
+    fn reset_session(&mut self) {
+        self.connected = false;
+        self.run_id.clear();
+        self.start_time = None;
+        for proxy in &mut self.proxies {
+            proxy.status = "waiting".into();
+            proxy.remote_addr.clear();
+            proxy.error.clear();
         }
     }
 }
 
-fn fail_connect(sink: &Sink, msg: String) -> i32 {
-    log(sink, msg, LogColor::Err);
-    status(sink, 3, "连接失败");
-    1
+/// 解析并检查实际目标。离线期间只检查网络，恢复时跳过剩余退避时间。
+async fn wait_for_network(
+    opts: &Options,
+    delay: Duration,
+    sink: &Sink,
+    has_route: impl Fn(SocketAddr) -> bool,
+) -> Vec<SocketAddr> {
+    let deadline = tokio::time::Instant::now() + delay;
+    let mut offline = false;
+    let host = opts.addr.trim_start_matches('[').trim_end_matches(']');
+    loop {
+        let lookup = tokio::net::lookup_host((host, opts.port));
+        let addresses: Vec<_> = match timeout(IO_TIMEOUT, lookup).await {
+            Ok(Ok(iter)) => iter.filter(|addr| has_route(*addr)).collect(),
+            _ => Vec::new(),
+        };
+        if addresses.is_empty() {
+            if !offline {
+                log(sink, "无法解析服务器地址或没有可用路由，等待网络恢复", LogColor::Warn);
+                status(sink, 1, "等待网络…");
+                offline = true;
+            }
+            sleep(NETWORK_POLL).await;
+        } else if offline {
+            log(sink, "网络已恢复，正在连接服务器", LogColor::Ok);
+            return addresses;
+        } else if tokio::time::Instant::now() >= deadline {
+            return addresses;
+        } else {
+            tokio::time::sleep_until(deadline.min(tokio::time::Instant::now() + NETWORK_POLL)).await;
+        }
+    }
 }
 
-/// 传输层就绪后的会话：yamux → 控制流登录 → 下发映射 → 心跳/工作连接。
-async fn run_over<S>(socket: S, opts: &Options, shared: &SharedState, sink: &Sink) -> i32
-where
-    S: futures::io::AsyncRead + futures::io::AsyncWrite + Unpin + Send + 'static,
-{
-    let mux = Mux::start(socket);
-    let stream = match mux.open().await {
-        Ok(s) => s,
-        Err(e) => {
-            log(sink, format!("connect to server error: {}", e), LogColor::Err);
-            status(sink, 3, "连接失败");
-            return 1;
+enum SessionError {
+    Retry(String),
+    Rejected(String),
+}
+
+impl From<String> for SessionError {
+    fn from(msg: String) -> Self {
+        Self::Retry(msg)
+    }
+}
+
+async fn run_client(opts: &Options, shared: &SharedState, sink: &Sink) -> i32 {
+    let mut delay = Duration::ZERO;
+    let mut previous_id = String::new();
+    loop {
+        let targets = wait_for_network(opts, delay, sink, crate::netcheck::has_route).await;
+        status(sink, 1, if delay.is_zero() { "连接中…" } else { "重连中…" });
+        let result = run_session(opts, shared, sink, &targets, &previous_id).await;
+        {
+            let mut state = shared.0.lock().unwrap();
+            if state.connected {
+                // 复用上次登录的 run_id，方便 frps 替换尚未超时的旧连接。
+                previous_id = state.run_id.clone();
+            }
+            if state.proxies.iter().any(|p| p.status == "running") {
+                delay = Duration::ZERO;
+            }
+            state.reset_session();
+        }
+        match result {
+            Err(SessionError::Rejected(msg)) if previous_id.is_empty() => {
+                log(sink, format!("服务器拒绝登录：{msg}"), LogColor::Err);
+                return 1;
+            }
+            Err(SessionError::Rejected(msg) | SessionError::Retry(msg)) => {
+                log(sink, msg, LogColor::Warn);
+            }
+            Ok(()) => return 0,
+        }
+        delay = (delay * 2).clamp(Duration::from_secs(1), MAX_RETRY);
+        status(sink, 1, "等待重连…");
+        log(sink, format!("网络可用时将在 {} 秒后重试", delay.as_secs()), LogColor::Sub);
+    }
+}
+
+async fn connect(opts: &Options, targets: &[SocketAddr], tasks: &mut JoinSet<()>) -> Result<(Mux, SocketAddr), String> {
+    let mut tcp = timeout(IO_TIMEOUT, TcpStream::connect(targets)).await
+        .map_err(|_| "连接服务器超时".to_string())?
+        .map_err(|e| format!("连接服务器失败：{}", err_text(&e)))?;
+    let peer = tcp.peer_addr().map_err(|e| err_text(&e))?;
+    let _ = tcp.set_nodelay(true);
+    let connector = tokio_native_tls::TlsConnector::from(tls_connector()?);
+    let sni = sni_host(&opts.addr);
+    let tls_err = |e| format!("TLS 握手失败：{e}");
+    let ws_err = |e| format!("WebSocket 握手失败：{e}");
+    let mux = match opts.protocol.as_str() {
+        "websocket" => {
+            let host = format!("{}:{}", opts.addr, opts.port);
+            let mut ws = crate::ws::connect(tcp, &host).await.map_err(ws_err)?;
+            ws.write_all(&[0x17]).await.map_err(|e| err_text(&e))?;
+            let tls = connector.connect(&sni, ws).await.map_err(tls_err)?;
+            Mux::start(tls.compat(), tasks)
+        }
+        "wss" => {
+            let tls = connector.connect(&sni, tcp).await.map_err(tls_err)?;
+            let ws = crate::ws::connect(tls, &opts.addr).await.map_err(ws_err)?;
+            Mux::start(ws.compat(), tasks)
+        }
+        _ => {
+            tcp.write_all(&[0x17]).await.map_err(|e| err_text(&e))?;
+            let tls = connector.connect(&sni, tcp).await.map_err(tls_err)?;
+            Mux::start(tls.compat(), tasks)
         }
     };
-    let stream = stream.compat();
-    let (mut rd, mut wr_plain) = tokio::io::split(stream);
+    Ok((mux, peer))
+}
 
-    // ---- 登录 ----
+type ControlStream = tokio_util::compat::Compat<yamux::Stream>;
+
+async fn login(mux: &Mux, opts: &Options, previous_id: &str) -> Result<(ControlStream, LoginResp), String> {
+    let mut stream = mux.open().await?.compat();
     let ts = now_unix();
     let login = json!({
         "version": CLIENT_VERSION,
@@ -511,40 +555,38 @@ where
         "arch": "amd64",
         "timestamp": ts,
         "privilege_key": auth_key(&opts.token, ts),
+        "run_id": previous_id,
     });
-    let body = serde_json::to_vec(&login).unwrap_or_default();
-    if let Err(e) = write_msg(&mut wr_plain, b'o', &body).await {
-        log(sink, format!("login to server failed: {}", err_text(&e)), LogColor::Err);
-        status(sink, 3, "连接失败");
-        return 1;
+    write_msg(&mut stream, b'o', login.to_string().as_bytes()).await.map_err(|e| err_text(&e))?;
+    let (t, payload) = read_msg(&mut stream).await.map_err(|e| err_text(&e))?;
+    if t != b'1' {
+        return Err(format!("登录响应类型错误：{t}"));
     }
-    let resp = match tokio::time::timeout(Duration::from_secs(10), read_msg(&mut rd)).await {
-        Ok(Ok((b'1', payload))) => serde_json::from_slice::<LoginResp>(&payload).unwrap_or_default(),
-        Ok(Ok((t, _))) => {
-            log(
-                sink,
-                format!("login to server failed: 收到意外消息类型 {:?}", t as char),
-                LogColor::Err,
-            );
-            status(sink, 3, "连接失败");
-            return 1;
-        }
-        Ok(Err(e)) => {
-            log(sink, format!("login to server failed: {}", err_text(&e)), LogColor::Err);
-            status(sink, 3, "连接失败");
-            return 1;
-        }
-        Err(_) => {
-            log(sink, "login to server failed: login timeout", LogColor::Err);
-            status(sink, 3, "连接失败");
-            return 1;
-        }
-    };
+    let resp = serde_json::from_slice(&payload).map_err(|e| format!("登录响应无效：{e}"))?;
+    Ok((stream, resp))
+}
+
+async fn run_session(
+    opts: &Options,
+    shared: &SharedState,
+    sink: &Sink,
+    targets: &[SocketAddr],
+    previous_id: &str,
+) -> Result<(), SessionError> {
+    // 退出本次会话时，JoinSet 一起取消旧的 yamux 驱动和所有工作连接。
+    let mut tasks = JoinSet::new();
+    let (mux, peer) = timeout(Duration::from_secs(20), connect(opts, targets, &mut tasks)).await
+        .map_err(|_| "连接服务器或握手超时".to_string())??;
+    let (stream, resp) = timeout(IO_TIMEOUT, login(&mux, opts, previous_id)).await
+        .map_err(|_| "登录超时".to_string())?
+        .map_err(|e| format!("登录失败：{e}"))?;
     if !resp.error.is_empty() {
-        log(sink, format!("login to server failed: {}", resp.error), LogColor::Err);
-        status(sink, 3, "连接失败");
-        return 1;
+        return Err(SessionError::Rejected(resp.error));
     }
+    if resp.run_id.is_empty() {
+        return Err("登录响应缺少 run_id".to_string().into());
+    }
+    let (rd, wr_plain) = tokio::io::split(stream);
     let run_id = resp.run_id;
     log(
         sink,
@@ -565,56 +607,62 @@ where
     // ---- 登录成功后，控制流改用 AES-128-CFB 加密（密钥由 token 派生）----
     let ckey = crate::crypto::control_key(&opts.token);
     let mut cr = crate::crypto::ControlReader::new(rd, ckey);
-    let wr = Arc::new(tokio::sync::Mutex::new(crate::crypto::ControlWriter::new(
-        wr_plain, ckey,
-    )));
-
-    // ---- 下发端口映射 ----
+    let mut wr = crate::crypto::ControlWriter::new(wr_plain, ckey);
     for p in &opts.proxies {
-        let np = new_proxy_msg(p);
-        let body = serde_json::to_vec(&np).unwrap_or_default();
-        if let Err(e) = wr.lock().await.write_msg(b'p', &body).await {
-            log(sink, format!("[{}] start error: {}", p.name, err_text(&e)), LogColor::Err);
-            status(sink, 3, "已断开");
-            return 1;
-        }
+        send_proxy(&mut wr, p).await?;
     }
 
-    // ---- 心跳 ----
-    let hb_wr = wr.clone();
-    let hb = tokio::spawn(async move {
-        let mut tick = tokio::time::interval(HEARTBEAT_INTERVAL);
-        tick.tick().await; // 跳过立即触发
-        loop {
-            tick.tick().await;
-            if hb_wr.lock().await.write_msg(b'h', b"{}").await.is_err() {
-                break;
-            }
-        }
-    });
-
-    // ---- 消息读循环 ----
-    let mut responded: HashSet<String> = HashSet::new();
-    let ret = loop {
-        let msg = tokio::time::timeout(HEARTBEAT_TIMEOUT, cr.read_msg()).await;
-        let (t, payload) = match msg {
-            Ok(Ok(v)) => v,
-            Ok(Err(e)) => {
-                log(sink, format!("control connection closed: {}", err_text(&e)), LogColor::Warn);
-                status(sink, 3, "已断开");
-                break 1;
-            }
-            Err(_) => {
-                log(sink, "heartbeat timeout", LogColor::Warn);
-                status(sink, 3, "已断开");
-                break 1;
+    let mut heartbeat = tokio::time::interval(HEARTBEAT_INTERVAL);
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    heartbeat.tick().await;
+    let mut check = tokio::time::interval(NETWORK_POLL);
+    check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut pong_deadline = tokio::time::Instant::now() + HEARTBEAT_TIMEOUT;
+    loop {
+        // read_msg 可能已消耗部分密文，定时器触发时必须保留同一次读取。
+        let read = cr.read_msg();
+        tokio::pin!(read);
+        let (t, payload) = loop {
+            tokio::select! {
+                result = &mut read => {
+                    break result.map_err(|e| format!("控制连接已断开：{}", err_text(&e)))?;
+                }
+                _ = check.tick() => {
+                    if !crate::netcheck::has_route(peer) {
+                        return Err("服务器网络已断开".to_string().into());
+                    }
+                }
+                _ = tokio::time::sleep_until(pong_deadline) => {
+                    return Err("心跳响应超时".to_string().into());
+                }
+                _ = heartbeat.tick() => {
+                    timeout(IO_TIMEOUT, wr.write_msg(b'h', b"{}")).await
+                        .map_err(|_| "发送心跳超时".to_string())?
+                        .map_err(|e| format!("发送心跳失败：{}", err_text(&e)))?;
+                    // 短暂掉线后，服务端可能尚未释放旧端口。只补发明确失败的规则。
+                    let failed: Vec<_> = {
+                        let mut st = shared.0.lock().unwrap();
+                        st.proxies.iter_mut().enumerate().filter_map(|(i, p)| {
+                            if p.status != "error" {
+                                return None;
+                            }
+                            p.status = "waiting".into();
+                            p.error.clear();
+                            Some(i)
+                        }).collect()
+                    };
+                    for i in failed {
+                        send_proxy(&mut wr, &opts.proxies[i]).await?;
+                    }
+                }
+                _ = tasks.join_next(), if !tasks.is_empty() => {}
             }
         };
         match t {
             b'2' => {
                 // NewProxyResp
-                let resp: NewProxyResp = serde_json::from_slice(&payload).unwrap_or_default();
-                responded.insert(resp.proxy_name.clone());
+                let resp: NewProxyResp = serde_json::from_slice(&payload)
+                    .map_err(|e| format!("映射响应无效：{e}"))?;
                 let (all_done, success, total) = {
                     let mut st = shared.0.lock().unwrap();
                     if let Some(pxy) = st.proxies.iter_mut().find(|x| x.name == resp.proxy_name) {
@@ -623,6 +671,7 @@ where
                             pxy.remote_addr = resp.remote_addr.clone();
                             pxy.error.clear();
                         } else {
+                            pxy.remote_addr.clear();
                             pxy.status = "error".to_string();
                             pxy.error = resp.error.clone();
                         }
@@ -653,7 +702,7 @@ where
                 }
                 if all_done && success == 0 && total > 0 {
                     log(sink, "所有端口映射启动失败，请检查上面的报错", LogColor::Err);
-                    status(sink, 3, "启动失败");
+                    status(sink, 3, "映射失败，待重试");
                 }
             }
             b'r' => {
@@ -662,25 +711,32 @@ where
                 let proxies = opts.proxies.clone();
                 let run_id2 = run_id.clone();
                 let sink2 = sink.clone();
-                tokio::spawn(async move {
+                tasks.spawn(async move {
                     handle_req_work_conn(mux2, proxies, run_id2, sink2).await;
                 });
             }
             b'4' => {
                 // Pong
-                let p: PongMsg = serde_json::from_slice(&payload).unwrap_or_default();
+                let p: PongMsg = serde_json::from_slice(&payload)
+                    .map_err(|e| format!("心跳响应无效：{e}"))?;
                 if !p.error.is_empty() {
-                    log(sink, format!("pong message contains error: {}", p.error), LogColor::Err);
-                    status(sink, 3, "已断开");
-                    break 1;
+                    return Err(format!("心跳失败：{}", p.error).into());
                 }
+                pong_deadline = tokio::time::Instant::now() + HEARTBEAT_TIMEOUT;
             }
             _ => {}
         }
-    };
+    }
+}
 
-    hb.abort();
-    ret
+async fn send_proxy<W: AsyncWrite + Unpin>(
+    wr: &mut crate::crypto::ControlWriter<W>,
+    proxy: &ProxyItem,
+) -> Result<(), String> {
+    let body = new_proxy_msg(proxy).to_string();
+    timeout(IO_TIMEOUT, wr.write_msg(b'p', body.as_bytes())).await
+        .map_err(|_| format!("[{}] 下发映射超时", proxy.name))?
+        .map_err(|e| format!("[{}] 下发映射失败：{}", proxy.name, err_text(&e)))
 }
 
 /// 组装下发映射的 NewProxy 消息（tcp/udp 带 remote_port；http/https 带域名等字段）。
@@ -859,7 +915,8 @@ async fn handle_udp_work_conn(stream: tokio_util::compat::Compat<yamux::Stream>,
 
     // 服务端 60 秒收不到消息会断这条工作连接，30 秒发一次 Ping
     let hb_wr = wr.clone();
-    let hb = tokio::spawn(async move {
+    let mut workers = JoinSet::new();
+    workers.spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(30));
         tick.tick().await;
         loop {
@@ -903,7 +960,8 @@ async fn handle_udp_work_conn(stream: tokio_util::compat::Compat<yamux::Stream>,
             } else {
                 let (tx, rx) = mpsc::unbounded_channel::<Vec<u8>>();
                 guard.insert(key.clone(), tx.clone());
-                tokio::spawn(udp_local_worker(
+                while workers.try_join_next().is_some() {}
+                workers.spawn(udp_local_worker(
                     rx,
                     local.clone(),
                     remote.clone(),
@@ -917,7 +975,7 @@ async fn handle_udp_work_conn(stream: tokio_util::compat::Compat<yamux::Stream>,
         let _ = sender.send(content);
     }
 
-    hb.abort();
+    workers.abort_all();
     log(&sink, format!("[{}] udp work connection closed", proxy.name), LogColor::Sub);
 }
 
@@ -968,4 +1026,91 @@ async fn udp_local_worker(
         }
     }
     map.lock().await.remove(&key);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    fn local_options() -> Options {
+        Options {
+            addr: "127.0.0.1".into(),
+            port: 7000,
+            token: String::new(),
+            protocol: "tcp".into(),
+            proxies: vec![],
+            web: None,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn offline_waits_without_connecting_then_skips_backoff() {
+        let probes = Cell::new(0);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sent = events.clone();
+        let sink: Sink = Arc::new(move |event| sent.lock().unwrap().push(event));
+        let start = tokio::time::Instant::now();
+        let targets = wait_for_network(&local_options(), MAX_RETRY, &sink, |_| {
+            probes.set(probes.get() + 1);
+            probes.get() == 4
+        }).await;
+        assert_eq!(targets, vec!["127.0.0.1:7000".parse::<SocketAddr>().unwrap()]);
+        assert_eq!(start.elapsed(), NETWORK_POLL * 3);
+        let events = events.lock().unwrap();
+        assert_eq!(events.iter().filter(|e| matches!(e, ClientEvent::Status(1, _))).count(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_route_keeps_waiting_even_after_deadline() {
+        let sink: Sink = Arc::new(|_| {});
+        let opts = local_options();
+        let wait = wait_for_network(&opts, Duration::ZERO, &sink, |_| false);
+        assert!(timeout(MAX_RETRY * 3, wait).await.is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn server_down_with_route_obeys_backoff() {
+        let sink: Sink = Arc::new(|_| {});
+        let start = tokio::time::Instant::now();
+        wait_for_network(&local_options(), MAX_RETRY, &sink, |_| true).await;
+        assert_eq!(start.elapsed(), MAX_RETRY);
+    }
+
+    #[test]
+    fn connection_loss_retries_and_manual_stop_cancels_handshake() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let cfg = FrpConfig {
+            server_addr: "127.0.0.1".into(),
+            server_port: listener.local_addr().unwrap().port().into(),
+            web_enabled: false,
+            ..FrpConfig::default()
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sink = Arc::new(move |event| tx.send(event).unwrap());
+        let shared = SharedState::default();
+        let mut client = start(&cfg, shared.clone(), sink);
+        let accept = || {
+            let deadline = Instant::now() + Duration::from_secs(6);
+            loop {
+                if let Ok((conn, _)) = listener.accept() {
+                    return conn;
+                }
+                assert!(Instant::now() < deadline, "connection attempt timed out");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        drop(accept());
+        let _stalled = accept();
+        let before = Instant::now();
+        client.stop();
+        assert!(before.elapsed() < Duration::from_secs(2));
+        assert!(!shared.0.lock().unwrap().connected);
+        let codes: Vec<_> = rx.try_iter().filter_map(|event| match event {
+            ClientEvent::Finished(code) => Some(code),
+            _ => None,
+        }).collect();
+        assert_eq!(codes, vec![0]);
+    }
 }

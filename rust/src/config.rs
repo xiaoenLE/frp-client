@@ -7,7 +7,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub const APP_NAME: &str = "FRP 客户端";
-pub const APP_VERSION: &str = "3.2.0";
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const CFG_NAME: &str = "frpc.toml";
 pub const UI_NAME: &str = "frp_client_ui.ini";
 
@@ -306,7 +306,8 @@ impl FrpConfig {
             server_addr: String::new(),
             server_port: 0,
             token: String::new(),
-            web_enabled: true,
+            // 关闭面板时保存的文件省略 webServer 段。
+            web_enabled: false,
             web_port: 0,
             web_user: String::new(),
             web_password: String::new(),
@@ -828,6 +829,11 @@ mod tests {
             assert_eq!(a.local_port, b.local_port);
             assert_eq!(a.remote_port, b.remote_port);
         }
+        assert!(back.web_enabled);
+        let mut disabled = c;
+        disabled.web_enabled = false;
+        disabled.save(&path).unwrap();
+        assert!(!FrpConfig::load(&path).web_enabled);
         let _ = fs::remove_file(&path);
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "frp-client-rust"
-version = "3.2.0"
+version = "3.2.1"
 edition = "2021"
 description = "FRP 内网穿透客户端（全原生 Rust 实现，不依赖 frpc.exe）"
 
@@ -46,7 +46,12 @@ windows-sys = { version = "0.48", features = [
     "Win32_System_DataExchange",
     "Win32_System_Memory",
     "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
 ] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
 
 [profile.release]
 opt-level = "s"

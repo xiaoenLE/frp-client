@@ -1,14 +1,21 @@
-# FRP 客户端 · 原生 Rust 版 v3.2.0
+# FRP 客户端 · 原生 Rust 版 v3.2.1
 
 用 Rust 从头重写的 FRP 内网穿透客户端：**单文件、无 .NET、无 frpc.exe、无 Go 运行时**。
 GUI 用纯 Win32 API 手写，frp 协议（TLS / WebSocket / WSS + yamux + 控制流加密 + tcp/udp/http/https 映射）内嵌在同一个进程里。
 已与 **frps v0.71 / v0.72** 实测互通（v3.0.0 起适配 0.72 服务端，v3.1.0 增加 http/https 映射与 websocket/wss 传输，v3.2.0 起首次运行预置现场默认配置）。
 
+## 断线重连（v3.2.1）
+
+- 启动穿透后自动重连，无需额外勾选。「启动后自动连接」只决定打开程序时是否启动穿透。点「停止」或退出程序会取消等待和重连。
+- 客户端检查服务器地址、Windows 路由和出口网卡。没有可用路由或域名解析失败时显示「等待网络…」，每 2 秒检查一次，恢复后立即连接。检查不依赖外部网站，局域网服务器也能使用。
+- 路由可用时，服务器或上游网络仍可能不可达。连接失败后依次等待 1、2、4、8、16、30 秒，此后每 30 秒重试。首次登录被服务器明确拒绝时停止，请检查日志和 token。
+- 重连时自动重新下发映射。单条映射被拒绝时每 30 秒单独重试，其他映射继续工作。等待期间本地管理面板仍可访问。
+
 ## 体积 / 内存对比（本机实测）
 
 | | 旧版 C# + frpc.exe | 原生 Rust 版 |
 | --- | --- | --- |
-| 交付物 | `FrpClient.exe` 6.2 MB + `frpc.exe` 16 MB | `FrpClient-Rust-v3.2.0.exe` **约 0.86 MB** |
+| 交付物 | `FrpClient.exe` 6.2 MB + `frpc.exe` 16 MB | `FrpClient-Rust-v3.2.1.exe` **约 0.83 MiB** |
 | 进程数 / 线程数 | 2 个进程 | **1 个进程 / 4 个线程** |
 | 私有内存 | 30.2 MB + 21.1 MB ≈ **51.3 MB** | **约 4.8 MB** |
 | 工作集（含共享 DLL） | 42 MB + 16 MB ≈ **58 MB** | **约 21 MB** |
@@ -53,7 +60,7 @@ GUI 用纯 Win32 API 手写，frp 协议（TLS / WebSocket / WSS + yamux + 控�
    - 服务端发 `ReqWorkConn('r')` → 客户端新开一条 yamux 流，发 `NewWorkConn('w')`，等 `StartWorkConn('s')`：
      - tcp / http / https：连本机 `localIP:localPort` 后双向转发（http/https 的域名路由、Basic 认证、Host 重写由服务端 vhost 处理，客户端只是把工作连接接到本地服务）；
      - udp：按 `UDPPacket('u')` JSON 帧转发，每个对端地址独立 UDP socket，30 秒发一次 `Ping('h')` 保活。
-   - 控制流每 30 秒 `Ping`，90 秒无响应判定心跳超时。
+   - 控制流每 30 秒 `Ping`，90 秒未收到有效的 Pong 判定心跳超时。
 4. 本地管理面板：内置极简 HTTP 服务，监听 `127.0.0.1:webServer.port`，Basic 认证（用户名 / 密码同配置），`/` 为状态页（每 2 秒自动刷新），`/api/status` 为 JSON，替代 frpc 自带的 webServer。
 
 ## 源码结构
@@ -62,12 +69,12 @@ GUI 用纯 Win32 API 手写，frp 协议（TLS / WebSocket / WSS + yamux + 控�
 | --- | --- |
 | `src/main.rs` | 入口：`--cli` 走控制台调试模式，否则启动 GUI |
 | `src/ui.rs` | 原生 Win32 界面（窗口、控件、自绘按钮、RichEdit 日志、ListView、托盘、模态对话框） |
-| `src/client.rs` | frp 客户端引擎：三种传输、登录、yamux、映射下发、工作连接、心跳、共享状态 |
+| `src/client.rs` | frp 客户端引擎：三种传输、登录、yamux、映射下发、工作连接、心跳、断线重连、共享状态 |
 | `src/ws.rs` | 极简 WebSocket 客户端流（RFC 6455 握手 / 掩码二进制帧 / Ping-Pong / Close），给 websocket、wss 传输用 |
 | `src/crypto.rs` | 控制流加密（PBKDF2-HMAC-SHA1 + AES-128-CFB），含对照测试向量 |
 | `src/admin.rs` | 本地管理面板 HTTP 服务 |
 | `src/config.rs` | frpc.toml 读写、校验、目录选择、界面状态、开机自启 |
-| `src/netcheck.rs` | 端口监听探测（iphlpapi） |
+| `src/netcheck.rs` | 服务器路由、网卡状态及端口监听探测（iphlpapi） |
 | `src/cli.rs` | `--cli` 控制台模式（联调 / 自动化测试用） |
 | `app.rc` / `app.manifest` / `app.ico` | 图标 + 清单（Common Controls v6、系统 DPI 感知、UTF-8 代码页） |
 | `build.rs` | 构建脚本：有 `windres` 时把图标和清单编进 exe，没有则跳过 |
@@ -81,7 +88,7 @@ cd rust
 build.bat
 ```
 
-或手动：`cargo build --release`，产物在 `target\release\FrpClient.exe`（`build.bat` 会按 `Cargo.toml` 版本号另存为 `out\FrpClient-Rust-v3.2.0.exe` 并复制到上一级目录，同时更新无版本号副本 `FrpClient-Rust.exe`）。
+或手动：`cargo build --release`，产物在 `target\release\FrpClient.exe`（`build.bat` 会按 `Cargo.toml` 版本号另存为 `out\FrpClient-Rust-v3.2.1.exe` 并复制到上一级目录，同时更新无版本号副本 `FrpClient-Rust.exe`）。
 
 工具链说明：
 
